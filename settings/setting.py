@@ -58,6 +58,7 @@ class EnvironmentSettings(BaseModel):
 
 class AlgorithmSettings(BaseModel):
     """アルゴリズム全体に関する設定"""
+    model_id: str
     # nameは "PPO" または将来追加される "SAC" のみ受け付ける
     name: Literal["PPO", "SAC"]
     action_space: ActionSpaceSettings
@@ -71,4 +72,4 @@ class AppConfig(BaseModel):
     """
     trainer: TrainerSettings
     environment: EnvironmentSettings
-    algorithm: AlgorithmSettings
+    algorithms: list[AlgorithmSettings]

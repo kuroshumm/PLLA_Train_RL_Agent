@@ -15,6 +15,7 @@ class TransitionData(NamedTuple):
     log_probs: torch.Tensor
     raw_continuous_actions: torch.Tensor
     discrete_actions: torch.Tensor
+    model_id: Optional[str] = None
 
 class TrainData(NamedTuple):
     """

@@ -8,9 +8,6 @@ from base.learning_algorithm_base import LearningAlgorithmBase
 from data.buffer import Buffer
 from data.transition_data import TransitionData
 from enviroment.unity_env_wrapper import UnityEnvWrapper
-# from checkpoint_manager import CheckpointManager # 将来的に実装
-
-import pdb
 
 class Trainer:
     """
@@ -19,7 +16,8 @@ class Trainer:
     def __init__(self,
                 algorithm: LearningAlgorithmBase,
                 env: UnityEnvWrapper,
-                buffer_capacity: int):
+                buffer_capacity: int,
+                default_model_id: str):
 
         self.algorithm = algorithm
         self.env = env
@@ -28,6 +26,8 @@ class Trainer:
         self.checkpoint_file_generator = CheckpointFileGenerator()
 
         self.best_avg_reward = -np.inf
+        self.default_model_id = default_model_id
+        self.last_model_id: str = default_model_id  # デフォルトIDで初期化
 
         print("Trainer initialized.")
 
@@ -36,7 +36,6 @@ class Trainer:
             buffer_size_to_train: int):
         
         """学習ループを実行する"""
-        # 最近100エピソードの報酬を保持するためのリスト
         episode_rewards = deque(maxlen=100)
         total_steps = 0
         episode_count = 0
@@ -44,15 +43,19 @@ class Trainer:
 
         try:
             while total_steps < trainer_settings.max_steps:
-                # ---------------------------------
                 episode_reward = 0
                 state = self.env.reset()
+                self.last_model_id = self.default_model_id # エピソード開始時にデフォルトIDでリセット
                 
                 for episode_step in range(trainer_settings.max_steps_per_episode):
+                    # Unityから状態IDを取得
+                    received_id = self.env.agent_state_channel.get_and_clear_last_command()
+                    if received_id:
+                        self.last_model_id = received_id
+
                     # 1-1. アルゴリズムに行動を決定させる
-                    action_info = self.algorithm.decide_action(state)
+                    action_info = self.algorithm.decide_action(state, self.last_model_id)
                     
-                    # --- 変更点: 実際の環境ステップ実行 ---
                     next_state, reward, done = self.env.step(
                         action_info.continuous_action,
                         action_info.discrete_action
@@ -66,11 +69,10 @@ class Trainer:
                         values=action_info.value,
                         log_probs=action_info.log_prob,
                         raw_continuous_actions=action_info.raw_continuous_action,
-                        discrete_actions=action_info.discrete_action
+                        discrete_actions=action_info.discrete_action,
+                        model_id=self.last_model_id
                     )
 
-                    # -----------------------------------
-                    # 1-2. バッファにデータを保存
                     self.buffer.store(transition_data)
 
                     state = next_state
@@ -89,30 +91,21 @@ class Trainer:
                         print(f"Step {total_steps}/{trainer_settings.max_steps} | Episode {episode_count} | Avg Reward (Last {len(episode_rewards)} episodes): {avg_reward:.2f}")
                         print(f"--- Step {total_steps}: Saving model checkpoint... ---")
 
-                        # 1. アルゴリズムからベースとなるCheckpointDataを取得
                         state_to_save: CheckpointData = self.algorithm.get_checkpoint_state()
-                        
-                        # 2. CheckpointDataにTrainer管理下の情報を追加
                         state_to_save.set('total_steps', total_steps)
-                        state_to_save.set('episode_count', episode_count) # このエピソード完了時の回数
-                        state_to_save.set('best_avg_reward', self.best_avg_reward) # 現時点のベストも保存
+                        state_to_save.set('episode_count', episode_count)
+                        state_to_save.set('best_avg_reward', self.best_avg_reward)
 
-                        # 3. CheckpointManagerを使って保存（ベース名とエピソード数を渡す）
-                        base_filename = "checkpoint" # configなどから取得しても良い
-                        checkpoint_filepath = self.checkpoint_file_generator.generate_filename(base_filename, total_steps)
+                        checkpoint_filepath = self.checkpoint_file_generator.generate_filename("checkpoint", total_steps)
                         self.checkpoint_manager.save(state_to_save, checkpoint_filepath)
 
-                    # 現在の平均報酬が、これまでの最高記録を上回った場合
-                    if avg_reward > self.best_avg_reward:
+                    if avg_reward > self.best_avg_reward and len(episode_rewards) >= 10:
                         self.best_avg_reward = avg_reward
-
-                        # 保存する状態（CheckpointData）を取得
                         best_state: CheckpointData = self.algorithm.get_checkpoint_state()
                         best_state.set('total_steps', total_steps)
                         best_state.set('episode_count', episode_count)
                         best_state.set('best_avg_reward', self.best_avg_reward)
                         
-                        # CheckpointManagerの新しいメソッドで "best_model.pth" として保存
                         best_model_filepath = self.checkpoint_file_generator.generate_best_filename()
                         self.checkpoint_manager.save_best(best_state, best_model_filepath)
 
@@ -125,27 +118,19 @@ class Trainer:
         finally:
             self.env.close()
             print("\n--- Training Run Finished ---")
-            # -----------------------------------
 
     def load_checkpoint(self, checkpoint_filepath: str) -> Tuple[int, int]:
-        """指定されたベース名とエピソード番号からチェックポイントを読み込む"""
-        
-        # CheckpointManagerのloadに変更。ベース名とエピソードを渡す
         checkpoint_data = self.checkpoint_manager.load(checkpoint_filepath)
         
         if checkpoint_data:
             self.algorithm.load_from_checkpoint(checkpoint_data)
             
-            # CheckpointDataインスタンスの .get() メソッドで値を取得
             start_step = checkpoint_data.get('total_steps', 0)
             start_episode = checkpoint_data.get('episode_count', 0)
-
-            # ベストモデルの報酬も読み込んで反映する
             self.best_avg_reward = checkpoint_data.get('best_avg_reward', -np.inf)
             if self.best_avg_reward > -np.inf:
                 print(f"Loaded best average reward: {self.best_avg_reward:.2f}")
             
             return start_step, start_episode
         
-        # ロード失敗時は0, 0を返す
         return 0, 0

@@ -5,7 +5,7 @@ from settings.loader import load_config
 from trainer.trainer import Trainer
 from ppo.ppo import PPOAlgorithm
 from base.learning_algorithm_base import LearningAlgorithmBase
-from env.unity_env_wrapper import UnityEnvWrapper
+from enviroment.unity_env_wrapper import UnityEnvWrapper
 from common.seed_utils import set_seed
 from common.checkpoint_manager import CheckpointFileGenerator
 
@@ -48,7 +48,9 @@ def main():
         state_size = env_wrapper.get_state_size()
         continuous_action_size = env_wrapper.get_continuous_action_size()
         
-        config.algorithm.action_space.continuous_action["size"] = continuous_action_size
+        # Action space size for each model configuration
+        for algo_config in config.algorithms:
+            algo_config.action_space.continuous_action["size"] = continuous_action_size
 
         print(f"State Size: {state_size}, Continuous Actions: {continuous_action_size}")
 
@@ -63,26 +65,30 @@ def main():
     print("\n--- 2. Initializing Algorithm ---")
     algorithm: LearningAlgorithmBase
     
-    if config.algorithm.name == "PPO":
-        algorithm = PPOAlgorithm(state_size, config.algorithm, config.trainer)
+    # Assuming all algorithms in the list are PPO for now
+    if all(c.name == "PPO" for c in config.algorithms):
+        algorithm = PPOAlgorithm(state_size, config.algorithms, config.trainer)
     else:
-        print(f"✗ Error: Unknown algorithm '{config.algorithm.name}'.")
-        env_wrapper.close() # エラー時も環境を閉じる
+        print(f"✗ Error: All algorithms must be 'PPO'.")
+        env_wrapper.close()
         return
     
-    print(f"✓ Algorithm '{config.algorithm.name}' initialized.")
+    print(f"✓ Algorithm 'PPO' with {len(config.algorithms)} models initialized.")
 
     print("\n--- 3. Initializing Trainer ---")
+    # Use the buffer size and model ID from the first algorithm's config
+    default_algo_config = config.algorithms[0]
+    buffer_size = default_algo_config.hyperparameters.buffer_size
     trainer = Trainer(
         algorithm=algorithm,
         env=env_wrapper,
-        buffer_capacity=config.algorithm.hyperparameters.buffer_size * 2
+        buffer_capacity=buffer_size * 2,
+        default_model_id=default_algo_config.model_id
     )
     print("✓ Trainer initialized.")
 
     start_step = 0
     start_episode = 0
-    # ベース名とエピソード番号が両方指定されている場合のみロードを試みる
     if args.resume_from:
         base_name_to_load = args.resume_from
         step_to_load = args.resume_step
@@ -109,7 +115,7 @@ def main():
     try:
         trainer.run(
             trainer_settings=config.trainer,
-            buffer_size_to_train=config.algorithm.hyperparameters.buffer_size
+            buffer_size_to_train=buffer_size
         )
     except KeyboardInterrupt:
         print("\nTraining interrupted by user.")
